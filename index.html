@@ -621,6 +621,7 @@ input,select,textarea{font-family:inherit;}
       <div class="g-title">Legacy Upgrade</div>
       <div class="srow"><span class="sn">V1 → V5 migration</span><span class="sv" id="migrationStatusLabel">Checking…</span></div>
       <div class="notice" id="migrationStatusDetail">The V1 database is checked before V5 starts using its new database.</div>
+      <button class="btn btn-outline btn-sm" id="btnRetryLegacyMigration" style="width:100%;margin-top:8px;">Retry V1 Migration</button>
     </div>
 
     <div class="settings-group">
@@ -870,33 +871,54 @@ function legacyStoreGet(legacyDb,storeName,key){
   });
 }
 async function openLegacyDbIfPresent(){
-  let knownExists=null;
-  if(indexedDB.databases){
-    try{
-      const list=await indexedDB.databases();
-      knownExists=list.some(x=>x.name===LEGACY_DB_NAME);
-      if(!knownExists) return null;
-    }catch(e){ /* fallback to safe open probe */ }
-  }
+  // V5.2 Safari hotfix:
+  // Do not trust indexedDB.databases() as an existence gate.
+  // Always probe the exact V1 DB name directly.
   return new Promise((resolve,reject)=>{
     let createdFresh=false;
+    let settled=false;
+
+    const finish=(fn,value)=>{
+      if(settled) return;
+      settled=true;
+      clearTimeout(timer);
+      fn(value);
+    };
+
+    const timer=setTimeout(()=>{
+      finish(reject,new Error("Legacy V1 database probe timed out. Close other tracker tabs/windows, then retry."));
+    },8000);
+
     const r=indexedDB.open(LEGACY_DB_NAME);
+
     r.onupgradeneeded=(e)=>{
       if(e.oldVersion===0) createdFresh=true;
     };
-    r.onerror=()=>reject(r.error);
-    r.onblocked=()=>reject(new Error("Legacy V1 database is currently blocked by another tab."));
+
+    r.onerror=()=>{
+      finish(reject,r.error || new Error("Could not probe the legacy V1 database."));
+    };
+
+    r.onblocked=()=>{
+      finish(reject,new Error("Legacy V1 database is blocked by another tracker tab/window. Close it, then retry."));
+    };
+
     r.onsuccess=()=>{
       const legacyDb=r.result;
-      if(createdFresh && knownExists!==true){
+
+      if(createdFresh){
+        // V1 really did not exist. Opening by name just created a new empty
+        // probe DB. Remove ONLY this empty probe DB.
         legacyDb.close();
         const del=indexedDB.deleteDatabase(LEGACY_DB_NAME);
-        del.onsuccess=()=>resolve(null);
-        del.onerror=()=>resolve(null);
-        del.onblocked=()=>resolve(null);
+        del.onsuccess=()=>finish(resolve,null);
+        del.onerror=()=>finish(resolve,null);
+        del.onblocked=()=>finish(resolve,null);
         return;
       }
-      resolve(legacyDb);
+
+      // Existing V1 found. Caller will read it read-only.
+      finish(resolve,legacyDb);
     };
   });
 }
@@ -2722,8 +2744,8 @@ function openSettingsSheet(){
     msLabel.textContent="Verified ✓";
     msDetail.textContent=`${c.dailyLogs} daily logs, ${c.foodEntries} food entries and ${c.weights} weight check-ins verified. Legacy V1 is retained for rollback.`;
   }else if(MIGRATION_STATUS?.status==="not-found"){
-    msLabel.textContent="No V1 found";
-    msDetail.textContent="No legacy V1 database was present in this browser context. This is normal on a fresh browser or a separate Home Screen storage context.";
+    msLabel.textContent="V1 not detected";
+    msDetail.textContent="V5.2 probes the exact legacy database name directly. Close other tracker tabs/windows and use Retry V1 Migration if your old data should exist here.";
   }else if(MIGRATION_STATUS?.status==="skipped-existing-v5"){
     msLabel.textContent="Not overwritten";
     msDetail.textContent="V5 already contained user data, so automatic V1 migration was skipped to avoid overwriting it.";
@@ -2768,6 +2790,7 @@ document.getElementById("saveDates").addEventListener("click", async()=>{
   renderToday();
 });
 
+document.getElementById("btnRetryLegacyMigration").addEventListener("click", retryLegacyMigration);
 document.getElementById("btnRecheckStorage").addEventListener("click", async()=>{
   await requestPersistentStorage();
   openSettingsSheet();
@@ -2935,6 +2958,48 @@ async function handleClockTick(){
   }
   await maybeAutoOpenEveningReview();
 }
+async function retryLegacyMigration(){
+  const button=document.getElementById("btnRetryLegacyMigration");
+  if(button){
+    button.disabled=true;
+    button.textContent="Checking V1…";
+  }
+
+  try{
+    const result=await migrateLegacyV1IfNeeded();
+
+    MIGRATION_STATUS=await dbGet("settings",MIGRATION_MARKER_ID) || MIGRATION_STATUS;
+
+    if(result?.migrated || result?.status==="already-verified"){
+      SETTINGS=await dbGet("settings","settings");
+      await ensureSettingsDefaults();
+      closeOverlay("ovSettings");
+      await renderToday();
+      toast("V1 → V5 migration verified ✓");
+      return;
+    }
+
+    if(result?.status==="not-found"){
+      toast("V1 still not detected in this Safari context");
+    }else if(result?.status==="skipped-existing-v5"){
+      toast("V5 already contains user data — automatic overwrite blocked");
+    }else{
+      toast("Migration check finished");
+    }
+
+    openSettingsSheet();
+  }catch(err){
+    console.error("Retry V1 migration failed",err);
+    alert(`V1 migration could not complete:\n\n${err?.message||err}\n\nYour original V1 database was not deleted.`);
+    openSettingsSheet();
+  }finally{
+    if(button){
+      button.disabled=false;
+      button.textContent="Retry V1 Migration";
+    }
+  }
+}
+
 function showMigrationFatal(err){
   document.body.innerHTML=`<div style="max-width:520px;margin:40px auto;padding:20px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
     <div style="padding:18px;border-radius:16px;background:#232428;color:#F2EFE8;">
