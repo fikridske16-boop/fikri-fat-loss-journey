@@ -528,24 +528,44 @@ input,select,textarea{font-family:inherit;}
     <button class="sheet-close" data-close="ovSleep">✕</button>
     <div class="sheet-handle"></div>
     <div class="sheet-title">Sleep Last Night</div>
-    <div class="field">
-      <label><input type="checkbox" id="slNoData" style="width:auto;margin-right:6px;">No Sleep Data</label>
+
+    <div class="notice" style="margin-bottom:12px;">
+      Duration is the primary sleep metric. Use your watch value when available; Good / Okay / Poor is optional subjective recovery.
     </div>
+
     <div id="slInputs">
-      <div class="field-row">
-        <div class="field"><label>Hours</label><input id="slHours" type="number" inputmode="numeric"></div>
-        <div class="field"><label>Minutes</label><input id="slMinutes" type="number" inputmode="numeric"></div>
+      <div class="field">
+        <label>Sleep duration</label>
+        <div class="field-row">
+          <div class="field"><label>Hours</label><input id="slHours" type="number" inputmode="numeric" min="0" max="24" placeholder="7"></div>
+          <div class="field"><label>Minutes</label><input id="slMinutes" type="number" inputmode="numeric" min="0" max="59" placeholder="30"></div>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Duration source</label>
+        <div class="chiprow" id="slSourceChips">
+          <div class="chip" data-v="Watch">Watch</div>
+          <div class="chip" data-v="Manual">Manual</div>
+        </div>
+        <div class="sub" style="margin-top:6px;">Watch = wearable / smartwatch reading. Manual = remembered or estimated duration.</div>
       </div>
     </div>
+
     <div class="field">
-      <label>Subjective recovery</label>
+      <label>Subjective recovery <span style="font-weight:400;color:var(--text-dim);">(optional)</span></label>
       <div class="chiprow" id="slRecoveryChips">
         <div class="chip" data-v="Good">Good</div>
         <div class="chip" data-v="Okay">Okay</div>
         <div class="chip" data-v="Poor">Poor</div>
       </div>
     </div>
-    <button class="btn btn-primary" id="saveSleep">Save</button>
+
+    <div class="field">
+      <label><input type="checkbox" id="slNoData" style="width:auto;margin-right:6px;">I genuinely have no sleep-duration data</label>
+    </div>
+
+    <button class="btn btn-primary" id="saveSleep">Save Sleep</button>
   </div>
 </div>
 
@@ -979,7 +999,8 @@ function transformLegacySnapshot(snapshot){
     aerobicMinutes:l.aerobicMinutes??null,
     exerciseCalories:l.exerciseCalories??null,
     sleepMinutes:l.sleepMinutes??null,
-    sleepDataAvailable:l.sleepDataAvailable!==false,
+    sleepDataAvailable:l.sleepDataAvailable===false ? false : (l.sleepMinutes!=null ? true : null),
+    sleepSource:l.sleepSource??null,
     recovery:l.recovery??null,
     workoutType:mapLegacyWorkoutType(l.workoutType),
     workoutDuration:l.workoutDuration??null,
@@ -1399,7 +1420,7 @@ async function getDayLog(date){
   let log = await dbGet("dailyLogs",date);
   if(!log){
     log = {date, status:"empty", walkingKm:null, aerobicMinutes:null, exerciseCalories:null,
-      sleepMinutes:null, sleepDataAvailable:false, recovery:null,
+      sleepMinutes:null, sleepDataAvailable:null, sleepSource:null, recovery:null,
       workoutType:null, workoutDuration:null, workoutPerformance:null, workoutFatigue:null, workoutNotes:"",
       weight:null, weightSource:null, notes:"", createdAt:Date.now(), updatedAt:Date.now()};
   }
@@ -1561,7 +1582,7 @@ async function renderToday(){
   const weeklyWin = await weeklyWinHtml();
 
   const sleepLabel = log.sleepDataAvailable===false ? "No data" :
-    (log.sleepMinutes!=null ? `${Math.floor(log.sleepMinutes/60)}h ${log.sleepMinutes%60}m` : "—");
+    (log.sleepMinutes!=null ? `${Math.floor(log.sleepMinutes/60)}h ${log.sleepMinutes%60}m${log.sleepSource==="Watch"?" ⌚":""}` : "—");
   const workoutLabel = log.workoutType || "—";
   const scheduledWorkout = isToday(currentDate)? scheduledWorkoutForDate(currentDate) : null;
 
@@ -2101,29 +2122,71 @@ document.getElementById("saveWorkout").addEventListener("click", async()=>{
 /* ---------- Sleep sheet ---------- */
 async function openSleepSheet(){
   const log = await getDayLog(currentDate);
-  document.getElementById("slNoData").checked = log.sleepDataAvailable===false;
-  toggleSleepInputs(!(log.sleepDataAvailable===false));
-  document.getElementById("slHours").value = log.sleepMinutes!=null? Math.floor(log.sleepMinutes/60):"";
-  document.getElementById("slMinutes").value = log.sleepMinutes!=null? (log.sleepMinutes%60):"";
-  document.querySelectorAll("#slRecoveryChips .chip").forEach(c=>c.classList.toggle("active", c.dataset.v===log.recovery));
+  const explicitNoData = log.sleepDataAvailable===false;
+
+  document.getElementById("slNoData").checked = explicitNoData;
+  toggleSleepInputs(!explicitNoData);
+
+  document.getElementById("slHours").value =
+    log.sleepMinutes!=null ? Math.floor(log.sleepMinutes/60) : "";
+  document.getElementById("slMinutes").value =
+    log.sleepMinutes!=null ? (log.sleepMinutes%60) : "";
+
+  document.querySelectorAll("#slSourceChips .chip")
+    .forEach(c=>c.classList.toggle("active", c.dataset.v===log.sleepSource));
+  document.querySelectorAll("#slRecoveryChips .chip")
+    .forEach(c=>c.classList.toggle("active", c.dataset.v===log.recovery));
+
   openOverlay("ovSleep");
 }
-function toggleSleepInputs(show){ document.getElementById("slInputs").classList.toggle("hidden", !show); }
-document.getElementById("slNoData").addEventListener("change",(e)=> toggleSleepInputs(!e.target.checked));
+
+function toggleSleepInputs(show){
+  document.getElementById("slInputs").classList.toggle("hidden", !show);
+}
+
+document.getElementById("slNoData").addEventListener("change",(e)=>{
+  toggleSleepInputs(!e.target.checked);
+});
+
+chipGroup("slSourceChips");
 chipGroup("slRecoveryChips");
+
 document.getElementById("saveSleep").addEventListener("click", async()=>{
   const log = await getDayLog(currentDate);
   const noData = document.getElementById("slNoData").checked;
-  if(noData){ log.sleepDataAvailable=false; log.sleepMinutes=null; }
-  else {
-    const h = parseInt(document.getElementById("slHours").value)||0;
-    const m = parseInt(document.getElementById("slMinutes").value)||0;
-    log.sleepDataAvailable=true; log.sleepMinutes = h*60+m;
+
+  if(noData){
+    log.sleepDataAvailable=false;
+    log.sleepMinutes=null;
+    log.sleepSource=null;
+  }else{
+    const hoursRaw=document.getElementById("slHours").value;
+    const minutesRaw=document.getElementById("slMinutes").value;
+
+    const h=hoursRaw==="" ? 0 : Number(hoursRaw);
+    const m=minutesRaw==="" ? 0 : Number(minutesRaw);
+
+    if(!Number.isFinite(h) || !Number.isFinite(m) || h<0 || h>24 || m<0 || m>59){
+      toast("Enter a valid sleep duration");
+      return;
+    }
+
+    const total=Math.round(h)*60+Math.round(m);
+    if(total<=0 || total>1440){
+      toast("Add sleep duration or choose No Sleep Data");
+      return;
+    }
+
+    log.sleepDataAvailable=true;
+    log.sleepMinutes=total;
+    log.sleepSource=chipGroupValue("slSourceChips") || "Manual";
   }
-  log.recovery = chipGroupValue("slRecoveryChips");
+
+  log.recovery=chipGroupValue("slRecoveryChips");
+
   await saveDayLog(log,true);
   closeOverlay("ovSleep");
-  toast("Sleep saved ✓");
+  toast(noData ? "Sleep marked unavailable" : "Sleep duration saved ✓");
   renderToday();
 });
 
@@ -2528,7 +2591,7 @@ async function renderEveningReviewBody(){
       <div class="bc-metric"><span>Nutrition</span><b>${foods.filter(f=>f.status==="logged").length} logged · ${totals.cal} kcal · ${totals.prot}g P</b></div>
       <div class="bc-metric"><span>Movement</span><b>${log.walkingKm??"—"} km · ${log.aerobicMinutes??"—"} min</b></div>
       <div class="bc-metric"><span>Training</span><b>${log.workoutType||"—"}${log.workoutDuration?` · ${log.workoutDuration}m`:""}</b></div>
-      <div class="bc-metric"><span>Recovery</span><b>${sleepText} · ${log.recovery||"—"}</b></div>
+      <div class="bc-metric"><span>Sleep / Recovery</span><b>${sleepText}${log.sleepSource?` · ${log.sleepSource}`:""} · ${log.recovery||"—"}</b></div>
       <div class="bc-metric"><span>Weight</span><b>${log.weight?`${log.weight}kg · ${log.weightSource}`:"—"}</b></div>
     </div>`;
   body.querySelectorAll("[data-review-ate]").forEach(b=>b.addEventListener("click",async()=>{
@@ -2815,7 +2878,7 @@ async function exportMonthCSV(){
   const allLogs = await dbGetAll("dailyLogs");
   const allFoods = await dbGetAll("foodEntries");
   const monthLogs = allLogs.filter(l=>l.date.startsWith(ym)).sort((a,b)=>a.date<b.date?-1:1);
-  const header = ["Date","Day Status","Calories","Protein","Food Entries","Unplanned Eating Count","Walking Km","Aerobic Minutes","Exercise Calories","Sleep Minutes","Recovery","Workout","Workout Duration","Performance","Fatigue","Home Weight","Notes"];
+  const header = ["Date","Day Status","Calories","Protein","Food Entries","Unplanned Eating Count","Walking Km","Aerobic Minutes","Exercise Calories","Sleep Minutes","Sleep Source","Recovery","Workout","Workout Duration","Performance","Fatigue","Home Weight","Notes"];
   const rows=[header];
   for(const log of monthLogs){
     const foods = allFoods.filter(f=>f.date===log.date && f.status==="logged");
@@ -2823,7 +2886,7 @@ async function exportMonthCSV(){
     const unplannedCount = foods.filter(f=>f.unplanned).length;
     rows.push([
       log.date, log.status, totals.cal, totals.prot, foods.length, unplannedCount,
-      log.walkingKm??"", log.aerobicMinutes??"", log.exerciseCalories??"", log.sleepMinutes??"", log.recovery??"",
+      log.walkingKm??"", log.aerobicMinutes??"", log.exerciseCalories??"", log.sleepMinutes??"", log.sleepSource??"", log.recovery??"",
       log.workoutType??"", log.workoutDuration??"", log.workoutPerformance??"", log.workoutFatigue??"",
       (log.weight&&log.weightSource==="Home Scale")?log.weight:"", (log.notes||"").replace(/[\n,]/g," ")
     ]);

@@ -1,4 +1,4 @@
-const CACHE_NAME="ffj-shell-v5.2-migration-hotfix-20260822";
+const CACHE_NAME="ffj-shell-v5.3-sleep-20260822";
 const APP_SHELL=["/","/index.html","/manifest.webmanifest","/apple-touch-icon.png","/icon-192.png","/icon-512.png"];
 
 self.addEventListener("install",event=>{
